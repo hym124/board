@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>실시간 방명록</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f5f7fa;
+      color: #222;
+      padding: 24px 16px;
+    }
+    .container {
+      max-width: 640px;
+      margin: 0 auto;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 20px;
+    }
+    h1 { font-size: 1.5rem; }
+    .status {
+      font-size: 0.85rem;
+      color: #666;
+    }
+    form {
+      background: #fff;
+      padding: 16px;
+      border-radius: 12px;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 24px;
+    }
+    input, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #d9dee5;
+      border-radius: 8px;
+      font-size: 0.95rem;
+      font-family: inherit;
+    }
+    textarea { resize: vertical; min-height: 80px; }
+    button {
+      align-self: flex-end;
+      padding: 10px 20px;
+      background: #2563eb;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled { background: #93c5fd; cursor: not-allowed; }
+    .list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .card {
+      background: #fff;
+      padding: 14px 16px;
+      border-radius: 12px;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);
+    }
+    .card-header {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      font-size: 0.85rem;
+    }
+    .author { font-weight: 700; color: #111; }
+    .time { color: #888; }
+    .message {
+      white-space: pre-wrap;
+      line-height: 1.5;
+      word-break: break-word;
+    }
+    .empty {
+      text-align: center;
+      color: #888;
+      padding: 32px 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>실시간 방명록</h1>
+      <span id="status" class="status">불러오는 중...</span>
+    </header>
+
+    <form id="guestbook-form">
+      <input type="text" id="name" placeholder="이름 (최대 30자)" maxlength="30" required />
+      <textarea id="message" placeholder="메시지를 남겨주세요 (최대 300자)" maxlength="300" required></textarea>
+      <button type="submit" id="submit-btn">등록하기</button>
+    </form>
+
+    <div id="list" class="list"></div>
+  </div>
+
+  <script>
+    // 아래 URL을 본인이 배포한 Google Apps Script 웹 앱 URL로 교체하세요.
+    const GAS_URL = "https://script.google.com/macros/s/AKfycbyj4CXnXv6kDq0dhMOkblNUqXaeYFncxAQtO3-Qzt0BZ6D_WFUOmxQIwPi5qgUGzQfzsQ/exec";
+    const POLL_INTERVAL_MS = 5000; // 5초마다 자동 갱신
+
+    const form = document.getElementById("guestbook-form");
+    const nameInput = document.getElementById("name");
+    const messageInput = document.getElementById("message");
+    const submitBtn = document.getElementById("submit-btn");
+    const listEl = document.getElementById("list");
+    const statusEl = document.getElementById("status");
+
+    let isFetching = false;
+
+    // XSS 방지용 HTML 이스케이프
+    function escapeHtml(str) {
+      return str
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+    }
+
+    function formatDate(isoString) {
+      const date = new Date(isoString);
+      return isNaN(date.getTime()) ? isoString : date.toLocaleString("ko-KR");
+    }
+
+    function renderList(entries) {
+      if (!entries.length) {
+        listEl.innerHTML = `<div class="empty">아직 작성된 방명록이 없습니다. 첫 글을 남겨보세요!</div>`;
+        return;
+      }
+
+      listEl.innerHTML = entries
+        .map(item => `
+          <div class="card">
+            <div class="card-header">
+              <span class="author">${escapeHtml(item.name)}</span>
+              <span class="time">${escapeHtml(formatDate(item.timestamp))}</span>
+            </div>
+            <div class="message">${escapeHtml(item.message)}</div>
+          </div>
+        `)
+        .join("");
+    }
+
+    async function fetchEntries() {
+      if (isFetching) return;
+      isFetching = true;
+
+      try {
+        const res = await fetch(GAS_URL);
+        const result = await res.json();
+
+        if (result.status === "success") {
+          renderList(result.data);
+          const now = new Date().toLocaleTimeString("ko-KR");
+          statusEl.textContent = `마지막 동기화: ${now}`;
+        } else {
+          statusEl.textContent = "데이터를 불러오지 못했습니다.";
+        }
+      } catch (err) {
+        statusEl.textContent = "연결 오류 (재시도 중...)";
+        console.error(err);
+      } finally {
+        isFetching = false;
+      }
+    }
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+
+      const name = nameInput.value.trim();
+      const message = messageInput.value.trim();
+      if (!name || !message) return;
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = "등록 중...";
+
+      try {
+        // CORS 프리플라이트 방지를 위해 text/plain 사용
+        const res = await fetch(GAS_URL, {
+          method: "POST",
+          headers: { "Content-Type": "text/plain;charset=utf-8" },
+          body: JSON.stringify({ name, message })
+        });
+        const result = await res.json();
+
+        if (result.status === "success") {
+          messageInput.value = "";
+          await fetchEntries(); // 등록 직후 즉시 갱신
+        } else {
+          alert(result.message || "등록에 실패했습니다.");
+        }
+      } catch (err) {
+        alert("전송 중 오류가 발생했습니다.");
+        console.error(err);
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "등록하기";
+      }
+    });
+
+    // 최초 로드 및 주기적 폴링 (브라우저 탭이 비활성화 상태면 요청 생략)
+    fetchEntries();
+    setInterval(() => {
+      if (!document.hidden) {
+        fetchEntries();
+      }
+    }, POLL_INTERVAL_MS);
+  </script>
+</body>
+</html>
